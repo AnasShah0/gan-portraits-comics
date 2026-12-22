@@ -1,9 +1,14 @@
-"""FFHQ-align photos (same as gen_app.align) -> 256px. Usage: align_faces.py out_dir img1 img2 ..."""
+"""FFHQ-style face alignment from the 5 YuNet landmarks (eyes, nose, mouth corners).
+Usage: SIZE=512 python comic/align_faces.py out_dir img1.jpg img2.jpg ..."""
 import os, sys
+from pathlib import Path
 import numpy as np, cv2
 from PIL import Image
 
-DET = cv2.FaceDetectorYN.create('/mnt/d/gans/weights/face_detection_yunet_2023mar.onnx', '', (320, 320), 0.6, 0.3, 5000)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from paths import YUNET
+
+DET = cv2.FaceDetectorYN.create(str(YUNET), '', (320, 320), 0.6, 0.3, 5000)
 
 
 def align(pil, size=256):
@@ -26,6 +31,7 @@ def align(pil, size=256):
     c = eye_avg + eye_to_mouth * 0.1
     quad = np.stack([c - x - y, c - x + y, c + x + y, c + x - y])
     pad = int(np.hypot(*x) * 1.5)
+    # pad with blurred edge colour so tight crops still fill the FFHQ frame
     padded = np.pad(im, ((pad, pad), (pad, pad), (0, 0)), mode='edge').astype(np.float32)
     blur = cv2.GaussianBlur(padded, (0, 0), max(4, pad / 4))
     valid = np.zeros(padded.shape[:2], np.float32); valid[pad:pad + h, pad:pad + w] = 1

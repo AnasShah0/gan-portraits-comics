@@ -1,16 +1,31 @@
-"""pix2pix (UNet-256 + PatchGAN) on face2comics: photo -> comic, same identity.
-Live previews: runs/p2p/latest.jpg (rows: input | output | target), latest.txt
+"""Train pix2pix (UNet + PatchGAN) on face2comics: photo -> comic, same identity.
+
+Configured with environment variables (see comic/stages/*.sh for the four stages used):
+  RES        256 or 512                      OUT_NAME   run folder name under runs/
+  EPOCHS     total epochs                    EXTEND_FROM continue a run: restart at half LR, decay to 0
+  BATCH, LR  batch size, learning rate       NAMES_FILE only train on the pairs listed (clean.txt)
+  INIT_G     generator weights to start from INIT_D     checkpoint whose ['D'] starts the discriminator
+  MOUTH_W    weight of the smile-preserving loss         VGG_W  weight of the perceptual loss
+  AUG        1 = lighting/colour/geometry augmentation
+Optional arguments: extra face photos (already aligned) to add to the preview grid.
+
+Outputs in runs/<OUT_NAME>/: latest.jpg (preview every 100 steps), progress/epochNNN.jpg, loss.csv,
+val.csv (held-out L1 on clean and hard-lighting photos), ckpt.pt, G_latest.pt, G_epochNNN.pt.
 """
 import os, sys, glob, time, random, math
+from pathlib import Path
 import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
 from PIL import Image
 from torch.utils.data import Dataset, DataLoader
 
-ROOT = '/mnt/d/gans'
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from paths import FACE2COMICS, RUNS, VGG16
+from comic.models import UNet, PatchD, init_weights
+
 RES = int(os.environ.get('RES', 256))
-DATA = f'{ROOT}/data/face2comics/{RES}'
+DATA = f'{FACE2COMICS}/{RES}'
 VGG_W = float(os.environ.get('VGG_W', 0))          # perceptual loss weight (sharper lines)
-OUT = f'{ROOT}/runs/' + os.environ.get('OUT_NAME', 'p2p')
+OUT = f'{RUNS}/' + os.environ.get('OUT_NAME', 'comic')
 NAMES_FILE = os.environ.get('NAMES_FILE')          # optional: only train on these pairs (clean.txt)
 INIT_G, INIT_D = os.environ.get('INIT_G'), os.environ.get('INIT_D')  # optional: start from a trained model
 MOUTH_W = float(os.environ.get('MOUTH_W', 0))      # keep the photo's mouth shape (smile) in the output
@@ -87,40 +102,8 @@ def jitter(a, p=0.85):  # photo only: random exposure, colour cast, side light, 
 
 
 # ---------------- models ----------------
-def down(i, o, norm=True): return nn.Sequential(nn.Conv2d(i, o, 4, 2, 1, bias=not norm),
-                                                *( [nn.BatchNorm2d(o)] if norm else []), nn.LeakyReLU(.2, True))
-def up(i, o, drop=False): return nn.Sequential(nn.ConvTranspose2d(i, o, 4, 2, 1, bias=False), nn.BatchNorm2d(o),
-                                               *( [nn.Dropout(.5)] if drop else []), nn.ReLU(True))
-class UNet(nn.Module):
-    def __init__(s):
-        super().__init__()
-        c = [64, 128, 256, 512, 512, 512, 512, 512]
-        s.d = nn.ModuleList([down(3, 64, False)] + [down(c[i], c[i + 1]) for i in range(6)] +
-                            [nn.Sequential(nn.Conv2d(512, 512, 4, 2, 1), nn.ReLU(True))])
-        s.u = nn.ModuleList([up(512, 512, True), up(1024, 512, True), up(1024, 512, True), up(1024, 512),
-                             up(1024, 256), up(512, 128), up(256, 64)])
-        s.out = nn.Sequential(nn.ConvTranspose2d(128, 3, 4, 2, 1), nn.Tanh())
-    def forward(s, x):
-        sk = []
-        for m in s.d: x = m(x); sk.append(x)
-        sk = sk[:-1][::-1]
-        for m, k in zip(s.u, sk): x = torch.cat([m(x), k], 1)
-        return s.out(x)
-
-class PatchD(nn.Module):
-    def __init__(s):
-        super().__init__()
-        s.m = nn.Sequential(down(6, 64, False), down(64, 128), down(128, 256),
-                            nn.Conv2d(256, 512, 4, 1, 1, bias=False), nn.BatchNorm2d(512), nn.LeakyReLU(.2, True),
-                            nn.Conv2d(512, 1, 4, 1, 1))
-    def forward(s, a, b): return s.m(torch.cat([a, b], 1))
-
-def init(m):
-    if isinstance(m, (nn.Conv2d, nn.ConvTranspose2d)): nn.init.normal_(m.weight, 0, .02)
-    if isinstance(m, nn.BatchNorm2d): nn.init.normal_(m.weight, 1, .02); nn.init.zeros_(m.bias)
-
 G, D = UNet().to(dev), PatchD().to(dev)
-G.apply(init); D.apply(init)
+G.apply(init_weights); D.apply(init_weights)
 oG = torch.optim.Adam(G.parameters(), LR, betas=(.5, .999))
 oD = torch.optim.Adam(D.parameters(), LR, betas=(.5, .999))
 half = EPOCHS // 2
@@ -150,11 +133,11 @@ def mouth(x):  # edge directions around the mouth (shape of lips/smile), not col
 
 MFULL = F.interpolate(MMASK, size=RES, mode='bilinear', align_corners=False)
 L1MAP = 1 - 0.8 * MFULL
-VGG = torch.jit.load(f'{ROOT}/weights/vgg16.pt').eval().to(dev) if VGG_W else None
+VGG = torch.jit.load(str(VGG16)).eval().to(dev) if VGG_W else None
 
 
 def vfeat(x):  # LPIPS features; the torchscript edits its input in place -> clone
-    if x.shape[-1] > 256: x = F.interpolate(x, size=256, mode='area')  # 512 VGG is too slow on a capped GPU
+    if x.shape[-1] > 256: x = F.interpolate(x, size=256, mode='area')  # VGG at 512 doubles the step time
     return VGG(((x + 1) * 127.5).clone(), resize_images=False, return_lpips=True)
 ck = f'{OUT}/ckpt.pt'
 if os.path.exists(ck):

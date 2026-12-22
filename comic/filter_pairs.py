@@ -1,19 +1,23 @@
 """Keep only face2comics pairs whose comic keeps the photo's expression (mouth shape).
 68-pt LBF landmarks on photo (A) and comic (B); compare mouth width, opening and corner lift
 (normalised by eye distance). Writes data/face2comics/clean.txt + a preview of dropped/kept pairs."""
-import os, glob, numpy as np, cv2
+import os, sys, glob, numpy as np, cv2
+from pathlib import Path
 from concurrent.futures import ProcessPoolExecutor
 from PIL import Image
 
-R = '/mnt/d/gans/data/face2comics/256'
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from paths import FACE2COMICS, RUNS, YUNET, LBF
+
+R = f'{FACE2COMICS}/256'
 _det = _lbf = None
 
 
 def feats(path):
     global _det, _lbf
     if _det is None:
-        _det = cv2.FaceDetectorYN.create('/mnt/d/gans/weights/face_detection_yunet_2023mar.onnx', '', (256, 256), 0.5, 0.3, 50)
-        _lbf = cv2.face.createFacemarkLBF(); _lbf.loadModel('/mnt/d/gans/weights/lbfmodel.yaml')
+        _det = cv2.FaceDetectorYN.create(str(YUNET), '', (256, 256), 0.5, 0.3, 50)
+        _lbf = cv2.face.createFacemarkLBF(); _lbf.loadModel(str(LBF))
     im = cv2.imread(path)
     _, f = _det.detect(im)
     box = np.array([[f[0][:4]]], np.int32)[0] if f is not None and len(f) else np.array([[48, 48, 160, 160]], np.int32)
@@ -47,7 +51,7 @@ if __name__ == '__main__':
     score = z.max(1)
     keep = score < np.percentile(score, 60)
     print('kept', keep.sum(), 'dropped', (~keep).sum())
-    open('/mnt/d/gans/data/face2comics/clean.txt', 'w').write('\n'.join(n for n, k in zip(N, keep) if k))
+    open(f'{FACE2COMICS}/clean.txt', 'w').write('\n'.join(n for n, k in zip(N, keep) if k))
     # preview: top row = most changed (dropped), bottom = kept
     order = np.argsort(-score)
     drop8 = [N[i] for i in order[:8]]; keep8 = [N[i] for i in order[-8:]]
@@ -55,5 +59,6 @@ if __name__ == '__main__':
     for grp in (drop8, keep8):
         rows.append(np.concatenate([np.asarray(Image.open(f'{R}/A/{n}')) for n in grp], 1))
         rows.append(np.concatenate([np.asarray(Image.open(f'{R}/B/{n}')) for n in grp], 1))
-    Image.fromarray(np.concatenate(rows, 0)).save('/mnt/d/gans/runs/filter_preview.jpg', quality=88)
+    os.makedirs(RUNS, exist_ok=True)
+    Image.fromarray(np.concatenate(rows, 0)).save(f'{RUNS}/filter_preview.jpg', quality=88)
     print('FILTER_DONE')

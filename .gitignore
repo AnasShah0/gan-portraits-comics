@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.pt
+*.pth
+*.pkl
+*.onnx
+*.zip
+*.mp4
+*.webm
+data/
+runs/
+weights/
+models/
